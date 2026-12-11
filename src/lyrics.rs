@@ -696,6 +696,124 @@ pub fn from_text(text: &str) -> Option<Lyrics> {
     })
 }
 
+// ---- TTML -----------------------------------------------------------------
+
+/// Parses TTML documents with timed paragraph and span elements. This keeps
+/// the parser deliberately small: SpicyLyrics-compatible TTML exports use
+/// \`<p begin/end>\` for lines and \`<span begin/end>\` for word timing.
+pub fn parse_ttml(document: &str) -> Option<Lyrics> {
+    let lower = document.to_ascii_lowercase();
+    let mut cursor = 0;
+    let mut lines = Vec::new();
+    while let Some(relative) = lower[cursor..].find("<p") {
+        let start = cursor + relative;
+        let open_end = document[start..].find('>')? + start;
+        let open = &document[start..=open_end];
+        let close_rel = lower[open_end + 1..].find("</p")?;
+        let close = open_end + 1 + close_rel;
+        let body = &document[open_end + 1..close];
+        let line_start = xml_time_attribute(open, "begin");
+        let line_end = xml_time_attribute(open, "end");
+        let mut words = Vec::new();
+        let body_lower = body.to_ascii_lowercase();
+        let mut at = 0;
+        while let Some(relative_span) = body_lower[at..].find("<span") {
+            let span_start = at + relative_span;
+            let span_open_end = body[span_start..].find('>')? + span_start;
+            let span_open = &body[span_start..=span_open_end];
+            let span_close_rel = body_lower[span_open_end + 1..].find("</span")?;
+            let span_close = span_open_end + 1 + span_close_rel;
+            let text = decode_xml(&body[span_open_end + 1..span_close]);
+            let text = text.trim();
+            if !text.is_empty() {
+                let start_ms = xml_time_attribute(span_open, "begin")
+                    .or_else(|| line_start.map(|base| base));
+                let end_ms = xml_time_attribute(span_open, "end").or(line_end);
+                words.push(Word {
+                    text: text.to_owned(),
+                    start_ms,
+                    end_ms,
+                });
+            }
+            at = span_close + 7;
+        }
+        let text = if words.is_empty() {
+            decode_xml(body).trim().to_owned()
+        } else {
+            words.iter().map(|word| word.text.as_str()).collect::<String>()
+        };
+        if !text.is_empty() {
+            let at_ms = line_start.or_else(|| words.iter().find_map(|word| word.start_ms));
+            // Infer missing word ends from the next word's start, and the
+            // final word's end from its paragraph when available.
+            for index in 0..words.len() {
+                if words[index].end_ms.is_none() {
+                    words[index].end_ms = words.get(index + 1)
+                        .and_then(|next| next.start_ms)
+                        .or(line_end);
+                }
+            }
+            lines.push(Line { at_ms, text, words });
+        }
+        cursor = close + 4;
+        if cursor >= document.len() { break; }
+    }
+    if lines.is_empty() {
+        return None;
+    }
+    lines.sort_by_key(|line| line.at_ms);
+    let synced = lines.iter().all(|line| line.at_ms.is_some());
+    Some(Lyrics { lines, synced, instrumental: false })
+}
+
+/// Reads a quoted TTML time attribute. Supports clock time and seconds with
+/// an optional millisecond fraction.
+fn xml_time_attribute(tag: &str, name: &str) -> Option<u32> {
+    let lower = tag.to_ascii_lowercase();
+    let needle = format!("{name}=");
+    let start = lower.find(&needle)? + needle.len();
+    let rest = tag[start..].trim_start();
+    let quote = rest.chars().next()?;
+    if quote != '"' && quote != '\'' { return None; }
+    let value = rest[1..].split(quote).next()?.trim();
+    parse_ttml_time(value)
+}
+
+fn parse_ttml_time(value: &str) -> Option<u32> {
+    if let Some((clock, fraction)) = value.split_once('.') {
+        if clock.contains(':') {
+            let parts: Vec<_> = clock.split(':').collect();
+            if parts.len() == 3 {
+                let hours: u64 = parts[0].parse().ok()?;
+                let minutes: u64 = parts[1].parse().ok()?;
+                let seconds: u64 = parts[2].parse().ok()?;
+                let millis: u64 = format!("{fraction:0<3}").chars().take(3)
+                    .collect::<String>().parse().ok()?;
+                return u32::try_from(((hours * 3600 + minutes * 60 + seconds) * 1000 + millis).min(u64::from(u32::MAX))).ok();
+            }
+        }
+        let seconds: f64 = value.parse().ok()?;
+        return (seconds.is_finite() && seconds >= 0.0 && seconds * 1000.0 <= u32::MAX as f64)
+            .then_some((seconds * 1000.0).round() as u32);
+    }
+    if value.contains(':') {
+        let parts: Vec<_> = value.split(':').collect();
+        if parts.len() == 3 {
+            let h: u64 = parts[0].parse().ok()?;
+            let m: u64 = parts[1].parse().ok()?;
+            let s: u64 = parts[2].parse().ok()?;
+            return u32::try_from(((h * 3600 + m * 60 + s) * 1000).min(u64::from(u32::MAX))).ok();
+        }
+    }
+    None
+}
+
+fn decode_xml(text: &str) -> String {
+    text.replace("&lt;", "<").replace("&gt;", ">")
+        .replace("&quot;", "\"").replace("&apos;", "'")
+        .replace("&amp;", "&")
+}
+
 // ---- LRC ------------------------------------------------------------------
 
 /// Parses `[mm:ss.xx]` lines. A line may open with several stamps when the
