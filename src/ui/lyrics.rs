@@ -886,18 +886,30 @@ fn cover_uv(view: egui::Vec2, image: egui::Vec2) -> Rect {
 fn personal_ttml_library(app: &mut App, ui: &mut egui::Ui, palette: &theme::Palette) {
     let entries = crate::lyrics::personal_ttml_library(&app.dirs.state);
     let current_uri = app.now_playing().map(|now| now.uri.clone());
+    let search_id = egui::Id::new("personal_ttml_library_search");
+    let mut query = ui
+        .ctx()
+        .data_mut(|data| data.get_temp::<String>(search_id).unwrap_or_default());
     egui::CollapsingHeader::new(gettext(app.locale, "My TTML Library"))
         .default_open(false)
         .show(ui, |ui| {
-            if entries.is_empty() {
-                theme::text(
-                    ui,
-                    gettext(app.locale, "No personal TTML lyrics imported yet."),
-                    theme::regular(12.0),
-                    palette.secondary,
+            if !entries.is_empty() {
+                ui.add(
+                    egui::TextEdit::singleline(&mut query)
+                        .hint_text(gettext(app.locale, "Search title or artist"))
+                        .desired_width(f32::INFINITY),
                 );
+                ui.ctx().data_mut(|data| data.insert_temp(search_id, query.clone()));
             }
-            for entry in entries {
+            let needle = query.trim().to_lowercase();
+            let filtered = entries.iter().filter(|entry| {
+                needle.is_empty()
+                    || entry.title.to_lowercase().contains(&needle)
+                    || entry.artist.to_lowercase().contains(&needle)
+            });
+            let mut shown = 0usize;
+            for entry in filtered {
+                shown += 1;
                 ui.horizontal(|ui| {
                     let label = format!("{} — {}", entry.title, entry.artist);
                     let is_current = current_uri.as_deref() == Some(entry.uri.as_str());
@@ -933,6 +945,28 @@ fn personal_ttml_library(app: &mut App, ui: &mut egui::Ui, palette: &theme::Pale
                         }
                     });
                 });
+            }
+            if entries.is_empty() {
+                theme::text(
+                    ui,
+                    gettext(app.locale, "No personal TTML lyrics imported yet."),
+                    theme::regular(12.0),
+                    palette.secondary,
+                );
+            } else if shown == 0 {
+                theme::text(
+                    ui,
+                    gettext(app.locale, "No matching TTML lyrics."),
+                    theme::regular(12.0),
+                    palette.secondary,
+                );
+            } else {
+                theme::text(
+                    ui,
+                    format!("{} / {}", shown, entries.len()),
+                    theme::regular(11.0),
+                    palette.secondary,
+                );
             }
         });
     ui.add_space(8.0);
