@@ -779,7 +779,6 @@ pub fn personal_ttml_library(root: &Path) -> Vec<PersonalTtml> {
     library
 }
 
-/// Remove the custom transcription assigned to URI and its catalogue entry.
 /// Load the user's own TTML transcription, if one has been assigned to URI.
 pub fn personal_ttml(root: &Path, uri: &str) -> Option<Lyrics> {
     let path = personal_ttml_path(root, uri);
@@ -1381,6 +1380,17 @@ mod tests {
 
         let imported = import_personal_ttml(&root, "spotify:track:one", &source).unwrap();
         assert_eq!(imported.lines[0].text, "Local words");
+        save_personal_ttml_metadata(
+            &root,
+            "spotify:track:one",
+            "A song",
+            "An artist",
+        )
+        .unwrap();
+        let library = personal_ttml_library(&root);
+        assert_eq!(library.len(), 1);
+        assert_eq!(library[0].title, "A song");
+        assert_eq!(library[0].artist, "An artist");
         assert!(personal_ttml(&root, "spotify:track:one").is_some());
         assert!(personal_ttml(&root, "spotify:track:two").is_none());
         assert!(remove_personal_ttml(&root, "spotify:track:one").unwrap());
