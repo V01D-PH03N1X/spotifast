@@ -740,7 +740,8 @@ pub fn remove_personal_ttml(root: &Path, uri: &str) -> Result<bool> {
     match std::fs::remove_file(&path) {
         Ok(()) => Ok(true),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error).with_context(|| format!("Could not remove {}", path.display())),
+        Err(error) => Err(error)
+            .with_context(|| format!("Could not remove {}", path.display())),
     }
 }
 
@@ -805,15 +806,19 @@ pub fn parse_ttml(document: &str) -> Option<Lyrics> {
             // final word's end from its paragraph when available.
             for index in 0..words.len() {
                 if words[index].end_ms.is_none() {
-                    words[index].end_ms = words.get(index + 1)
+                    let inferred_end = words
+                        .get(index + 1)
                         .and_then(|next| next.start_ms)
                         .or(line_end);
+                    words[index].end_ms = inferred_end;
                 }
             }
             lines.push(Line { at_ms, text, words });
         }
         cursor = close + 4;
-        if cursor >= document.len() { break; }
+        if cursor >= document.len() {
+            break;
+        }
     }
     if lines.is_empty() {
         return None;
@@ -833,7 +838,11 @@ pub fn parse_ttml(document: &str) -> Option<Lyrics> {
         }
     }
     let synced = lines.iter().all(|line| line.at_ms.is_some());
-    Some(Lyrics { lines, synced, instrumental: false })
+    Some(Lyrics {
+        lines,
+        synced,
+        instrumental: false,
+    })
 }
 
 /// Reads a quoted TTML time attribute. Supports clock time and seconds with
@@ -867,13 +876,21 @@ fn parse_ttml_time(value: &str) -> Option<u32> {
                 let hours: u64 = parts[0].parse().ok()?;
                 let minutes: u64 = parts[1].parse().ok()?;
                 let seconds: u64 = parts[2].parse().ok()?;
-                let millis: u64 = format!("{fraction:0<3}").chars().take(3)
-                    .collect::<String>().parse().ok()?;
-                return u32::try_from(((hours * 3600 + minutes * 60 + seconds) * 1000 + millis).min(u64::from(u32::MAX))).ok();
+                let millis: u64 = format!("{fraction:0<3}")
+                    .chars()
+                    .take(3)
+                    .collect::<String>()
+                    .parse()
+                    .ok()?;
+                let total = ((hours * 3600 + minutes * 60 + seconds) * 1000 + millis)
+                    .min(u64::from(u32::MAX));
+                return u32::try_from(total).ok();
             }
         }
         let seconds: f64 = value.parse().ok()?;
-        return (seconds.is_finite() && seconds >= 0.0 && seconds * 1000.0 <= u32::MAX as f64)
+        return (seconds.is_finite()
+            && seconds >= 0.0
+            && seconds * 1000.0 <= u32::MAX as f64)
             .then_some((seconds * 1000.0).round() as u32);
     }
     if value.contains(':') {
@@ -882,15 +899,18 @@ fn parse_ttml_time(value: &str) -> Option<u32> {
             let h: u64 = parts[0].parse().ok()?;
             let m: u64 = parts[1].parse().ok()?;
             let s: u64 = parts[2].parse().ok()?;
-            return u32::try_from(((h * 3600 + m * 60 + s) * 1000).min(u64::from(u32::MAX))).ok();
+            let total = ((h * 3600 + m * 60 + s) * 1000).min(u64::from(u32::MAX));
+            return u32::try_from(total).ok();
         }
     }
     None
 }
 
 fn decode_xml(text: &str) -> String {
-    text.replace("&lt;", "<").replace("&gt;", ">")
-        .replace("&quot;", "\"").replace("&apos;", "'")
+    text.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
         .replace("&amp;", "&")
 }
 
