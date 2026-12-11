@@ -44,11 +44,22 @@ pub struct Query {
     pub duration_ms: u32,
 }
 
+/// One timed piece of a lyric line. TTML commonly stores one word per span.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Word {
+    pub text: String,
+    pub start_ms: Option<u32>,
+    pub end_ms: Option<u32>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Line {
     /// When the line starts; `None` in lyrics that carry no timing.
     pub at_ms: Option<u32>,
     pub text: String,
+    /// Optional word-level timing, populated by TTML sources.
+    #[serde(default)]
+    pub words: Vec<Word>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,6 +82,15 @@ impl Lyrics {
             .lines
             .partition_point(|line| line.at_ms.is_some_and(|at| at <= position_ms));
         started.checked_sub(1)
+    }
+
+    /// The word currently being sung in `line`, when that line has word
+    /// timings. The interval is half-open so adjacent words never overlap.
+    pub fn active_word(&self, line: usize, position_ms: u32) -> Option<usize> {
+        self.lines.get(line)?.words.iter().position(|word| {
+            word.start_ms.is_some_and(|start| start <= position_ms)
+                && word.end_ms.is_some_and(|end| position_ms < end)
+        })
     }
 }
 
@@ -99,6 +119,7 @@ pub fn from_spotify(json: &serde_json::Value) -> Option<Lyrics> {
             Some(Line {
                 at_ms,
                 text: text.to_string(),
+                words: Vec::new(),
             })
         })
         .collect();
@@ -369,6 +390,7 @@ impl Record {
                 .map(|line| Line {
                     at_ms: None,
                     text: line.trim_end().to_string(),
+                    words: Vec::new(),
                 })
                 .collect(),
             synced: false,
@@ -666,6 +688,7 @@ pub fn from_text(text: &str) -> Option<Lyrics> {
             .map(|line| Line {
                 at_ms: None,
                 text: line.trim_end().to_string(),
+                words: Vec::new(),
             })
             .collect(),
         synced: false,
@@ -695,6 +718,7 @@ pub fn parse_lrc(text: &str) -> Vec<Line> {
             lines.push(Line {
                 at_ms: Some(at_ms),
                 text: body.to_string(),
+                words: Vec::new(),
             });
         }
     }
