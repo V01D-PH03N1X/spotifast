@@ -673,6 +673,11 @@ pub fn from_text(text: &str) -> Option<Lyrics> {
     if text.trim().is_empty() {
         return None;
     }
+    if text.to_ascii_lowercase().contains("<tt") {
+        if let Some(lyrics) = parse_ttml(text) {
+            return Some(lyrics);
+        }
+    }
     let timed = parse_lrc(text);
     if !timed.is_empty() {
         return Some(Lyrics {
@@ -1185,6 +1190,20 @@ mod tests {
         .unwrap();
         assert_eq!(picked.duration, Some(202.0));
         assert!(pick(vec![record("Song", "Artist", 400.0, true)], &query).is_none());
+    }
+
+    #[test]
+    fn ttml_parses_word_timing_and_xml_entities() {
+        let lyrics = parse_ttml(
+            r#"<tt><body><div><p begin="00:00:01.000" end="00:00:03.000"><span begin="00:00:01.000" end="00:00:01.800">Hello </span><span begin="00:00:01.800" end="00:00:03.000">world &amp; you</span></p></div></body></tt>"#,
+        ).unwrap();
+        assert_eq!(lyrics.lines.len(), 1);
+        assert!(lyrics.synced);
+        assert_eq!(lyrics.lines[0].text, "Hello world & you");
+        assert_eq!(lyrics.lines[0].words[0].start_ms, Some(1_000));
+        assert_eq!(lyrics.lines[0].words[1].end_ms, Some(3_000));
+        assert_eq!(lyrics.active_word(0, 1_500), Some(0));
+        assert_eq!(lyrics.active_word(0, 2_000), Some(1));
     }
 
     #[test]
