@@ -4775,7 +4775,18 @@ impl App {
         self.lyrics_uri = Some(now.uri.clone());
         self.lyrics_following = true;
         self.lyrics_line_shown = None;
-        if now.is_episode || self.offline {
+        if now.is_episode {
+            self.lyrics = Loadable::Loaded(None);
+            return;
+        }
+        // Personal TTML takes precedence over remote transcriptions and is
+        // available offline. The URI-keyed file is read again on every track
+        // change, so imports survive restarts without bloating settings.json.
+        if let Some(personal) = crate::lyrics::personal_ttml(&self.dirs.state, &now.uri) {
+            self.lyrics = Loadable::Loaded(Some(personal));
+            return;
+        }
+        if self.offline {
             self.lyrics = Loadable::Loaded(None);
             return;
         }
