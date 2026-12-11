@@ -828,11 +828,12 @@ pub fn parse_ttml(document: &str) -> Option<Lyrics> {
         let next_line_start = lines.get(index + 1).and_then(|line| line.at_ms);
         let words = &mut lines[index].words;
         for word_index in 0..words.len() {
+            let inferred_end = words
+                .get(word_index + 1)
+                .and_then(|word| word.start_ms)
+                .or(next_line_start);
             if words[word_index].end_ms.is_none() {
-                words[word_index].end_ms = words
-                    .get(word_index + 1)
-                    .and_then(|word| word.start_ms)
-                    .or(next_line_start);
+                words[word_index].end_ms = inferred_end;
             }
         }
     }
