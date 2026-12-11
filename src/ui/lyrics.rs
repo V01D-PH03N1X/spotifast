@@ -1094,19 +1094,38 @@ fn fullscreen_contents(app: &mut App, ui: &mut egui::Ui) {
                 // Untimed words have nowhere to jump to, but a click on them
                 // is still on a line, so it must not reach the backdrop.
                 let sense = Sense::click();
-                let galley =
-                    crate::bidi::layout(ui.painter(), text, font, color, wrap, usize::MAX, None);
-                let galley = scaled(galley, scale);
-                let center = ui.cursor().top() + galley.size().y * 0.5;
-                let edge = ((center - viewport.top()).min(viewport.bottom() - center)
-                    / (size * 2.0))
-                    .clamp(0.0, 1.0);
-                let response = ui
-                    .scope(|ui| {
+                let word_active = is_active.then(|| lyrics.active_word(index, now.position_ms)).flatten();
+                let center_height = if !line.words.is_empty() && !crate::bidi::is_rtl(text) {
+                    let mut job = egui::text::LayoutJob::default();
+                    for (word_index, word) in line.words.iter().enumerate() {
+                        let mut format = egui::TextFormat {
+                            font_id: font.clone(),
+                            color: if word_active == Some(word_index) { app.palette.accent } else { color },
+                            ..Default::default()
+                        };
+                        format.strong = true;
+                        job.append(&word.text, 0.0, format);
+                    }
+                    let galley = ui.painter().layout_job(job);
+                    let center = ui.cursor().top() + galley.size().y * 0.5;
+                    let edge = ((center - viewport.top()).min(viewport.bottom() - center)
+                        / (size * 2.0)).clamp(0.0, 1.0);
+                    ui.scope(|ui| {
                         ui.multiply_opacity(edge * edge * (3.0 - 2.0 * edge));
                         ui.add(egui::Label::new(galley).sense(sense))
-                    })
-                    .inner;
+                    }).inner
+                } else {
+                    let galley = crate::bidi::layout(ui.painter(), text, font, color, wrap, usize::MAX, None);
+                    let galley = scaled(galley, scale);
+                    let center = ui.cursor().top() + galley.size().y * 0.5;
+                    let edge = ((center - viewport.top()).min(viewport.bottom() - center)
+                        / (size * 2.0)).clamp(0.0, 1.0);
+                    ui.scope(|ui| {
+                        ui.multiply_opacity(edge * edge * (3.0 - 2.0 * edge));
+                        ui.add(egui::Label::new(galley).sense(sense))
+                    }).inner
+                };
+                let response = center_height;
                 let rect = response.rect;
                 if is_active {
                     sung_center = Some(rect.center().y);
