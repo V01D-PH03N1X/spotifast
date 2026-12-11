@@ -763,7 +763,7 @@ pub fn personal_ttml_library(root: &Path) -> Vec<PersonalTtml> {
         .flatten()
         .filter_map(|entry| {
             let path = entry.path();
-            (path.extension().is_some_and(|extension| extension == "json")
+            (path.extension().is_some_and(|extension| extension.to_string_lossy() == "json")
                 && path.with_extension("ttml").is_file())
             .then(|| std::fs::read(&path).ok())
             .flatten()
