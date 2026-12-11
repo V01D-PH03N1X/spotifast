@@ -4775,7 +4775,18 @@ impl App {
         self.lyrics_uri = Some(now.uri.clone());
         self.lyrics_following = true;
         self.lyrics_line_shown = None;
-        if now.is_episode || self.offline {
+        if now.is_episode {
+            self.lyrics = Loadable::Loaded(None);
+            return;
+        }
+        // Personal TTML takes precedence over remote transcriptions and is
+        // available offline. The URI-keyed file is read again on every track
+        // change, so imports survive restarts without bloating settings.json.
+        if let Some(personal) = crate::lyrics::personal_ttml(&self.dirs.state, &now.uri) {
+            self.lyrics = Loadable::Loaded(Some(personal));
+            return;
+        }
+        if self.offline {
             self.lyrics = Loadable::Loaded(None);
             return;
         }
@@ -17381,6 +17392,7 @@ mod tests {
                     .map(|i| crate::lyrics::Line {
                         at_ms: Some(i * 5000),
                         text: format!("Autoscroll lyric line {i}"),
+                        words: Vec::new(),
                     })
                     .collect(),
                 synced: true,
@@ -18391,6 +18403,35 @@ mod tests {
     /// A track change requests fresh lyrics while fullscreen shows the
     /// queue column: the lyrics panel flag stays off there, so gating on
     /// it alone would leave the previous track's words up.
+    #[test]
+    fn personal_ttml_is_used_before_network_lookup_while_offline() {
+        let mut app = headless_app();
+        let uri = "spotify:track:personal-lyrics";
+        app.local.track = Some(crate::player::LocalTrack {
+            uri: uri.into(),
+            ..Default::default()
+        });
+        app.local.playback = Playback::Playing;
+        app.offline = true;
+
+        let source = app.dirs.state.join("import.ttml");
+        std::fs::create_dir_all(&app.dirs.state).unwrap();
+        std::fs::write(
+            &source,
+            r#"<tt><body><div><p begin="00:00:01.000" end="00:00:02.000"><span begin="00:00:01.000" end="00:00:02.000">Offline words</span></p></div></body></tt>"#,
+        )
+        .unwrap();
+        crate::lyrics::import_personal_ttml(&app.dirs.state, uri, &source).unwrap();
+
+        app.request_lyrics();
+
+        let Loadable::Loaded(Some(lyrics)) = &app.lyrics else {
+            panic!("personal TTML should be loaded while offline");
+        };
+        assert_eq!(lyrics.lines[0].text, "Offline words");
+        app.backend.shutdown();
+    }
+
     #[test]
     fn a_busy_lyrics_service_is_asked_again_before_the_failure_shows() {
         let mut app = headless_app();

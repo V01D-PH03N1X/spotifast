@@ -701,11 +701,55 @@ pub fn from_text(text: &str) -> Option<Lyrics> {
     })
 }
 
+/// The persistent user-supplied TTML file for a Spotify track URI.
+/// The URI is hashed so filenames stay portable and reveal no account data.
+pub fn personal_ttml_path(root: &Path, uri: &str) -> PathBuf {
+    let digest = Sha1::digest(uri.as_bytes());
+    root.join("lyrics").join(format!("{digest:x}.ttml"))
+}
+
+/// Import a TTML file for one track. Invalid or unsupported documents are
+/// rejected before anything is written to the personal lyrics library.
+pub fn import_personal_ttml(root: &Path, uri: &str, source: &Path) -> Result<Lyrics> {
+    let document = std::fs::read_to_string(source)
+        .with_context(|| format!("Could not read {}", source.display()))?;
+    let lyrics = parse_ttml(&document)
+        .context("The selected file does not contain supported TTML lyrics")?;
+    let destination = personal_ttml_path(root, uri);
+    let parent = destination
+        .parent()
+        .context("Personal lyrics path has no parent")?;
+    std::fs::create_dir_all(parent)
+        .with_context(|| format!("Could not create {}", parent.display()))?;
+    std::fs::write(&destination, document)
+        .with_context(|| format!("Could not save {}", destination.display()))?;
+    Ok(lyrics)
+}
+
+/// Load the user's own TTML transcription, if one has been assigned to URI.
+pub fn personal_ttml(root: &Path, uri: &str) -> Option<Lyrics> {
+    let path = personal_ttml_path(root, uri);
+    let document = std::fs::read_to_string(path).ok()?;
+    parse_ttml(&document)
+}
+
+/// Remove the custom transcription assigned to URI. Returns whether a file
+/// was present, while leaving the rest of the library untouched.
+pub fn remove_personal_ttml(root: &Path, uri: &str) -> Result<bool> {
+    let path = personal_ttml_path(root, uri);
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error)
+            .with_context(|| format!("Could not remove {}", path.display())),
+    }
+}
+
 // ---- TTML -----------------------------------------------------------------
 
 /// Parses TTML documents with timed paragraph and span elements. This keeps
 /// the parser deliberately small: SpicyLyrics-compatible TTML exports use
-/// \`<p begin/end>\` for lines and \`<span begin/end>\` for word timing.
+/// `<p begin/end>` for lines and `<span begin/end>` for word timing.
 pub fn parse_ttml(document: &str) -> Option<Lyrics> {
     let lower = document.to_ascii_lowercase();
     let mut cursor = 0;
@@ -718,7 +762,11 @@ pub fn parse_ttml(document: &str) -> Option<Lyrics> {
         let close = open_end + 1 + close_rel;
         let body = &document[open_end + 1..close];
         let line_start = xml_time_attribute(open, "begin");
-        let line_end = xml_time_attribute(open, "end");
+        let line_end = xml_time_attribute(open, "end").or_else(|| {
+            line_start
+                .zip(xml_time_attribute(open, "dur"))
+                .map(|(start, duration)| start.saturating_add(duration))
+        });
         let mut words = Vec::new();
         let body_lower = body.to_ascii_lowercase();
         let mut at = 0;
@@ -730,8 +778,12 @@ pub fn parse_ttml(document: &str) -> Option<Lyrics> {
             let span_close = span_open_end + 1 + span_close_rel;
             let text = decode_xml(&body[span_open_end + 1..span_close]);
             if !text.trim().is_empty() {
-                let start_ms = xml_time_attribute(span_open, "begin").or(line_start);
-                let end_ms = xml_time_attribute(span_open, "end").or(line_end);
+                let start_ms = xml_time_attribute(span_open, "begin");
+                let end_ms = xml_time_attribute(span_open, "end").or_else(|| {
+                    start_ms
+                        .zip(xml_time_attribute(span_open, "dur"))
+                        .map(|(start, duration)| start.saturating_add(duration))
+                });
                 words.push(Word {
                     text,
                     start_ms,
@@ -754,22 +806,43 @@ pub fn parse_ttml(document: &str) -> Option<Lyrics> {
             // final word's end from its paragraph when available.
             for index in 0..words.len() {
                 if words[index].end_ms.is_none() {
-                    words[index].end_ms = words.get(index + 1)
+                    let inferred_end = words
+                        .get(index + 1)
                         .and_then(|next| next.start_ms)
                         .or(line_end);
+                    words[index].end_ms = inferred_end;
                 }
             }
             lines.push(Line { at_ms, text, words });
         }
         cursor = close + 4;
-        if cursor >= document.len() { break; }
+        if cursor >= document.len() {
+            break;
+        }
     }
     if lines.is_empty() {
         return None;
     }
     lines.sort_by_key(|line| line.at_ms);
+    for index in 0..lines.len() {
+        let next_line_start = lines.get(index + 1).and_then(|line| line.at_ms);
+        let words = &mut lines[index].words;
+        for word_index in 0..words.len() {
+            let inferred_end = words
+                .get(word_index + 1)
+                .and_then(|word| word.start_ms)
+                .or(next_line_start);
+            if words[word_index].end_ms.is_none() {
+                words[word_index].end_ms = inferred_end;
+            }
+        }
+    }
     let synced = lines.iter().all(|line| line.at_ms.is_some());
-    Some(Lyrics { lines, synced, instrumental: false })
+    Some(Lyrics {
+        lines,
+        synced,
+        instrumental: false,
+    })
 }
 
 /// Reads a quoted TTML time attribute. Supports clock time and seconds with
@@ -780,12 +853,24 @@ fn xml_time_attribute(tag: &str, name: &str) -> Option<u32> {
     let start = lower.find(&needle)? + needle.len();
     let rest = tag[start..].trim_start();
     let quote = rest.chars().next()?;
-    if quote != '"' && quote != '\'' { return None; }
+    if quote != '"' && quote != '\'' {
+        return None;
+    }
     let value = rest[1..].split(quote).next()?.trim();
     parse_ttml_time(value)
 }
 
 fn parse_ttml_time(value: &str) -> Option<u32> {
+    if let Some(milliseconds) = value.strip_suffix("ms") {
+        let value: f64 = milliseconds.trim().parse().ok()?;
+        return (value.is_finite() && value >= 0.0 && value <= u32::MAX as f64)
+            .then_some(value.round() as u32);
+    }
+    if let Some(seconds) = value.strip_suffix('s') {
+        let value: f64 = seconds.trim().parse().ok()?;
+        return (value.is_finite() && value >= 0.0 && value * 1000.0 <= u32::MAX as f64)
+            .then_some((value * 1000.0).round() as u32);
+    }
     if let Some((clock, fraction)) = value.split_once('.') {
         if clock.contains(':') {
             let parts: Vec<_> = clock.split(':').collect();
@@ -793,13 +878,25 @@ fn parse_ttml_time(value: &str) -> Option<u32> {
                 let hours: u64 = parts[0].parse().ok()?;
                 let minutes: u64 = parts[1].parse().ok()?;
                 let seconds: u64 = parts[2].parse().ok()?;
-                let millis: u64 = format!("{fraction:0<3}").chars().take(3)
-                    .collect::<String>().parse().ok()?;
-                return u32::try_from(((hours * 3600 + minutes * 60 + seconds) * 1000 + millis).min(u64::from(u32::MAX))).ok();
+                let millis: u64 = format!("{fraction:0<3}")
+                    .chars()
+                    .take(3)
+                    .collect::<String>()
+                    .parse()
+                    .ok()?;
+                let total = hours
+                    .checked_mul(3600)?
+                    .checked_add(minutes.checked_mul(60)?)?
+                    .checked_add(seconds)?
+                    .checked_mul(1000)?
+                    .checked_add(millis)?;
+                return u32::try_from(total).ok();
             }
         }
         let seconds: f64 = value.parse().ok()?;
-        return (seconds.is_finite() && seconds >= 0.0 && seconds * 1000.0 <= u32::MAX as f64)
+        return (seconds.is_finite()
+            && seconds >= 0.0
+            && seconds * 1000.0 <= u32::MAX as f64)
             .then_some((seconds * 1000.0).round() as u32);
     }
     if value.contains(':') {
@@ -808,15 +905,22 @@ fn parse_ttml_time(value: &str) -> Option<u32> {
             let h: u64 = parts[0].parse().ok()?;
             let m: u64 = parts[1].parse().ok()?;
             let s: u64 = parts[2].parse().ok()?;
-            return u32::try_from(((h * 3600 + m * 60 + s) * 1000).min(u64::from(u32::MAX))).ok();
+            let total = h
+                .checked_mul(3600)?
+                .checked_add(m.checked_mul(60)?)?
+                .checked_add(s)?
+                .checked_mul(1000)?;
+            return u32::try_from(total).ok();
         }
     }
     None
 }
 
 fn decode_xml(text: &str) -> String {
-    text.replace("&lt;", "<").replace("&gt;", ">")
-        .replace("&quot;", "\"").replace("&apos;", "'")
+    text.replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&apos;", "'")
         .replace("&amp;", "&")
 }
 
@@ -1194,10 +1298,39 @@ mod tests {
     }
 
     #[test]
+    fn personal_ttml_import_load_and_remove_are_uri_scoped() {
+        use std::time::{SystemTime, UNIX_EPOCH};
+
+        let root = std::env::temp_dir().join(format!(
+            "spotifast-lyrics-{}-{}",
+            std::process::id(),
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos(),
+        ));
+        let source = root.join("source.ttml");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::write(
+            &source,
+            r#"<tt><body><div><p begin="00:00:01.000" end="00:00:02.000"><span begin="00:00:01.000" end="00:00:02.000">Local words</span></p></div></body></tt>"#,
+        )
+        .unwrap();
+
+        let imported = import_personal_ttml(&root, "spotify:track:one", &source).unwrap();
+        assert_eq!(imported.lines[0].text, "Local words");
+        assert!(personal_ttml(&root, "spotify:track:one").is_some());
+        assert!(personal_ttml(&root, "spotify:track:two").is_none());
+        assert!(remove_personal_ttml(&root, "spotify:track:one").unwrap());
+        assert!(personal_ttml(&root, "spotify:track:one").is_none());
+        assert!(!remove_personal_ttml(&root, "spotify:track:one").unwrap());
+
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn ttml_parses_word_timing_and_xml_entities() {
         let lyrics = parse_ttml(
             r#"<tt><body><div><p begin="00:00:01.000" end="00:00:03.000"><span begin="00:00:01.000" end="00:00:01.800">Hello </span><span begin="00:00:01.800" end="00:00:03.000">world &amp; you</span></p></div></body></tt>"#,
-        ).unwrap();
+        )
+        .unwrap();
         assert_eq!(lyrics.lines.len(), 1);
         assert!(lyrics.synced);
         assert_eq!(lyrics.lines[0].text, "Hello world & you");
@@ -1205,6 +1338,24 @@ mod tests {
         assert_eq!(lyrics.lines[0].words[1].end_ms, Some(3_000));
         assert_eq!(lyrics.active_word(0, 1_500), Some(0));
         assert_eq!(lyrics.active_word(0, 2_000), Some(1));
+    }
+
+    #[test]
+    fn ttml_duration_units_and_un_timed_spans_are_handled() {
+        let lyrics = parse_ttml(
+            r#"<tt><body><div><p begin="1s" dur="3s"><span begin="1s" dur="500ms">One </span><span begin="1.5s" dur="1.5s">two</span></p></div></body></tt>"#,
+        )
+        .unwrap();
+        assert_eq!(lyrics.lines[0].words[0].end_ms, Some(1_500));
+        assert_eq!(lyrics.lines[0].words[1].start_ms, Some(1_500));
+        assert_eq!(lyrics.active_word(0, 1_200), Some(0));
+        assert_eq!(lyrics.active_word(0, 2_000), Some(1));
+
+        let plain = parse_ttml(
+            r#"<tt><body><div><p begin="1s" end="3s"><span>Plain line</span></p></div></body></tt>"#,
+        )
+        .unwrap();
+        assert_eq!(plain.active_word(0, 2_000), None);
     }
 
     #[test]
