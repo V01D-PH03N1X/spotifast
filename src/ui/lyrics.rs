@@ -801,9 +801,18 @@ fn background(app: &mut App, ui: &mut egui::Ui, rect: Rect) {
     // every frame draws them all again, whatever small thing moved.
     let (tint, veil) = backdrop_layers(image.map(|_| app.lyrics_backdrop.is_opaque()));
     if let (Some((texture, size)), Some(tint)) = (image, tint) {
-        let uv = cover_uv(rect.size(), size);
+        // A slow, restrained Ken Burns movement keeps the artwork alive
+        // without competing with the words. The phase is continuous across
+        // frames and resets naturally when the fullscreen view is reopened.
+        let time = ui.ctx().input(|input| input.time);
+        let phase = time / 32.0;
+        let zoom = 1.035 + 0.018 * (phase.sin() * 0.5 + 0.5);
+        let drift = vec2(phase.cos() * 7.0, phase.sin() * 5.0);
+        let animated = Rect::from_center_size(rect.center() + drift, rect.size() * zoom);
+        let uv = cover_uv(animated.size(), size);
         let tint = tint.map(Color32::from_gray);
-        painter.add(shaded_image(texture, rect, uv, tint));
+        painter.add(shaded_image(texture, animated, uv, tint));
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
     }
     if let Some(veil) = veil {
         let [top, bottom] = veil.map(Color32::from_black_alpha);
@@ -1094,19 +1103,38 @@ fn fullscreen_contents(app: &mut App, ui: &mut egui::Ui) {
                 // Untimed words have nowhere to jump to, but a click on them
                 // is still on a line, so it must not reach the backdrop.
                 let sense = Sense::click();
-                let galley =
-                    crate::bidi::layout(ui.painter(), text, font, color, wrap, usize::MAX, None);
-                let galley = scaled(galley, scale);
-                let center = ui.cursor().top() + galley.size().y * 0.5;
-                let edge = ((center - viewport.top()).min(viewport.bottom() - center)
-                    / (size * 2.0))
-                    .clamp(0.0, 1.0);
-                let response = ui
-                    .scope(|ui| {
+                let word_active = is_active.then(|| lyrics.active_word(index, now.position_ms)).flatten();
+                let center_height = if !line.words.is_empty() && !crate::bidi::is_rtl(text) {
+                    let mut job = egui::text::LayoutJob::default();
+                    job.wrap.max_width = wrap;
+                    for (word_index, word) in line.words.iter().enumerate() {
+                        let mut format = egui::TextFormat {
+                            font_id: font.clone(),
+                            color: if word_active == Some(word_index) { app.palette.accent } else { color },
+                            ..Default::default()
+                        };
+                        job.append(&word.text, 0.0, format);
+                    }
+                    let galley = ui.painter().layout_job(job);
+                    let center = ui.cursor().top() + galley.size().y * 0.5;
+                    let edge = ((center - viewport.top()).min(viewport.bottom() - center)
+                        / (size * 2.0)).clamp(0.0, 1.0);
+                    ui.scope(|ui| {
                         ui.multiply_opacity(edge * edge * (3.0 - 2.0 * edge));
                         ui.add(egui::Label::new(galley).sense(sense))
-                    })
-                    .inner;
+                    }).inner
+                } else {
+                    let galley = crate::bidi::layout(ui.painter(), text, font, color, wrap, usize::MAX, None);
+                    let galley = scaled(galley, scale);
+                    let center = ui.cursor().top() + galley.size().y * 0.5;
+                    let edge = ((center - viewport.top()).min(viewport.bottom() - center)
+                        / (size * 2.0)).clamp(0.0, 1.0);
+                    ui.scope(|ui| {
+                        ui.multiply_opacity(edge * edge * (3.0 - 2.0 * edge));
+                        ui.add(egui::Label::new(galley).sense(sense))
+                    }).inner
+                };
+                let response = center_height;
                 let rect = response.rect;
                 if is_active {
                     sung_center = Some(rect.center().y);
@@ -1160,8 +1188,9 @@ fn fullscreen_contents(app: &mut App, ui: &mut egui::Ui) {
         && let Some(next) = lyrics
             .lines
             .iter()
-            .filter_map(|line| line.at_ms)
-            .find(|at| *at > now.position_ms)
+            .flat_map(|line| line.words.iter().filter_map(|word| word.start_ms).chain(line.at_ms))
+            .filter(|at| *at > now.position_ms)
+            .min()
     {
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(u64::from(

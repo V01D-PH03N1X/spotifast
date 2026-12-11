@@ -44,11 +44,22 @@ pub struct Query {
     pub duration_ms: u32,
 }
 
+/// One timed piece of a lyric line. TTML commonly stores one word per span.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Word {
+    pub text: String,
+    pub start_ms: Option<u32>,
+    pub end_ms: Option<u32>,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Line {
     /// When the line starts; `None` in lyrics that carry no timing.
     pub at_ms: Option<u32>,
     pub text: String,
+    /// Optional word-level timing, populated by TTML sources.
+    #[serde(default)]
+    pub words: Vec<Word>,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -71,6 +82,15 @@ impl Lyrics {
             .lines
             .partition_point(|line| line.at_ms.is_some_and(|at| at <= position_ms));
         started.checked_sub(1)
+    }
+
+    /// The word currently being sung in `line`, when that line has word
+    /// timings. The interval is half-open so adjacent words never overlap.
+    pub fn active_word(&self, line: usize, position_ms: u32) -> Option<usize> {
+        self.lines.get(line)?.words.iter().position(|word| {
+            word.start_ms.is_some_and(|start| start <= position_ms)
+                && word.end_ms.is_some_and(|end| position_ms < end)
+        })
     }
 }
 
@@ -99,6 +119,7 @@ pub fn from_spotify(json: &serde_json::Value) -> Option<Lyrics> {
             Some(Line {
                 at_ms,
                 text: text.to_string(),
+                words: Vec::new(),
             })
         })
         .collect();
@@ -369,6 +390,7 @@ impl Record {
                 .map(|line| Line {
                     at_ms: None,
                     text: line.trim_end().to_string(),
+                    words: Vec::new(),
                 })
                 .collect(),
             synced: false,
@@ -651,6 +673,11 @@ pub fn from_text(text: &str) -> Option<Lyrics> {
     if text.trim().is_empty() {
         return None;
     }
+    if text.to_ascii_lowercase().contains("<tt") {
+        if let Some(lyrics) = parse_ttml(text) {
+            return Some(lyrics);
+        }
+    }
     let timed = parse_lrc(text);
     if !timed.is_empty() {
         return Some(Lyrics {
@@ -666,11 +693,131 @@ pub fn from_text(text: &str) -> Option<Lyrics> {
             .map(|line| Line {
                 at_ms: None,
                 text: line.trim_end().to_string(),
+                words: Vec::new(),
             })
             .collect(),
         synced: false,
         instrumental: false,
     })
+}
+
+// ---- TTML -----------------------------------------------------------------
+
+/// Parses TTML documents with timed paragraph and span elements. This keeps
+/// the parser deliberately small: SpicyLyrics-compatible TTML exports use
+/// \`<p begin/end>\` for lines and \`<span begin/end>\` for word timing.
+pub fn parse_ttml(document: &str) -> Option<Lyrics> {
+    let lower = document.to_ascii_lowercase();
+    let mut cursor = 0;
+    let mut lines = Vec::new();
+    while let Some(relative) = lower[cursor..].find("<p") {
+        let start = cursor + relative;
+        let open_end = document[start..].find('>')? + start;
+        let open = &document[start..=open_end];
+        let close_rel = lower[open_end + 1..].find("</p")?;
+        let close = open_end + 1 + close_rel;
+        let body = &document[open_end + 1..close];
+        let line_start = xml_time_attribute(open, "begin");
+        let line_end = xml_time_attribute(open, "end");
+        let mut words = Vec::new();
+        let body_lower = body.to_ascii_lowercase();
+        let mut at = 0;
+        while let Some(relative_span) = body_lower[at..].find("<span") {
+            let span_start = at + relative_span;
+            let span_open_end = body[span_start..].find('>')? + span_start;
+            let span_open = &body[span_start..=span_open_end];
+            let span_close_rel = body_lower[span_open_end + 1..].find("</span")?;
+            let span_close = span_open_end + 1 + span_close_rel;
+            let text = decode_xml(&body[span_open_end + 1..span_close]);
+            if !text.trim().is_empty() {
+                let start_ms = xml_time_attribute(span_open, "begin").or(line_start);
+                let end_ms = xml_time_attribute(span_open, "end").or(line_end);
+                words.push(Word {
+                    text,
+                    start_ms,
+                    end_ms,
+                });
+            }
+            at = span_close + 7;
+        }
+        let text = if words.is_empty() {
+            decode_xml(body).trim().to_owned()
+        } else {
+            words.iter().fold(String::new(), |mut text, word| {
+                text.push_str(&word.text);
+                text
+            })
+        };
+        if !text.is_empty() {
+            let at_ms = line_start.or_else(|| words.iter().find_map(|word| word.start_ms));
+            // Infer missing word ends from the next word's start, and the
+            // final word's end from its paragraph when available.
+            for index in 0..words.len() {
+                if words[index].end_ms.is_none() {
+                    words[index].end_ms = words.get(index + 1)
+                        .and_then(|next| next.start_ms)
+                        .or(line_end);
+                }
+            }
+            lines.push(Line { at_ms, text, words });
+        }
+        cursor = close + 4;
+        if cursor >= document.len() { break; }
+    }
+    if lines.is_empty() {
+        return None;
+    }
+    lines.sort_by_key(|line| line.at_ms);
+    let synced = lines.iter().all(|line| line.at_ms.is_some());
+    Some(Lyrics { lines, synced, instrumental: false })
+}
+
+/// Reads a quoted TTML time attribute. Supports clock time and seconds with
+/// an optional millisecond fraction.
+fn xml_time_attribute(tag: &str, name: &str) -> Option<u32> {
+    let lower = tag.to_ascii_lowercase();
+    let needle = format!("{name}=");
+    let start = lower.find(&needle)? + needle.len();
+    let rest = tag[start..].trim_start();
+    let quote = rest.chars().next()?;
+    if quote != '"' && quote != '\'' { return None; }
+    let value = rest[1..].split(quote).next()?.trim();
+    parse_ttml_time(value)
+}
+
+fn parse_ttml_time(value: &str) -> Option<u32> {
+    if let Some((clock, fraction)) = value.split_once('.') {
+        if clock.contains(':') {
+            let parts: Vec<_> = clock.split(':').collect();
+            if parts.len() == 3 {
+                let hours: u64 = parts[0].parse().ok()?;
+                let minutes: u64 = parts[1].parse().ok()?;
+                let seconds: u64 = parts[2].parse().ok()?;
+                let millis: u64 = format!("{fraction:0<3}").chars().take(3)
+                    .collect::<String>().parse().ok()?;
+                return u32::try_from(((hours * 3600 + minutes * 60 + seconds) * 1000 + millis).min(u64::from(u32::MAX))).ok();
+            }
+        }
+        let seconds: f64 = value.parse().ok()?;
+        return (seconds.is_finite() && seconds >= 0.0 && seconds * 1000.0 <= u32::MAX as f64)
+            .then_some((seconds * 1000.0).round() as u32);
+    }
+    if value.contains(':') {
+        let parts: Vec<_> = value.split(':').collect();
+        if parts.len() == 3 {
+            let h: u64 = parts[0].parse().ok()?;
+            let m: u64 = parts[1].parse().ok()?;
+            let s: u64 = parts[2].parse().ok()?;
+            return u32::try_from(((h * 3600 + m * 60 + s) * 1000).min(u64::from(u32::MAX))).ok();
+        }
+    }
+    None
+}
+
+fn decode_xml(text: &str) -> String {
+    text.replace("&lt;", "<").replace("&gt;", ">")
+        .replace("&quot;", "\"").replace("&apos;", "'")
+        .replace("&amp;", "&")
 }
 
 // ---- LRC ------------------------------------------------------------------
@@ -695,6 +842,7 @@ pub fn parse_lrc(text: &str) -> Vec<Line> {
             lines.push(Line {
                 at_ms: Some(at_ms),
                 text: body.to_string(),
+                words: Vec::new(),
             });
         }
     }
@@ -1043,6 +1191,20 @@ mod tests {
         .unwrap();
         assert_eq!(picked.duration, Some(202.0));
         assert!(pick(vec![record("Song", "Artist", 400.0, true)], &query).is_none());
+    }
+
+    #[test]
+    fn ttml_parses_word_timing_and_xml_entities() {
+        let lyrics = parse_ttml(
+            r#"<tt><body><div><p begin="00:00:01.000" end="00:00:03.000"><span begin="00:00:01.000" end="00:00:01.800">Hello </span><span begin="00:00:01.800" end="00:00:03.000">world &amp; you</span></p></div></body></tt>"#,
+        ).unwrap();
+        assert_eq!(lyrics.lines.len(), 1);
+        assert!(lyrics.synced);
+        assert_eq!(lyrics.lines[0].text, "Hello world & you");
+        assert_eq!(lyrics.lines[0].words[0].start_ms, Some(1_000));
+        assert_eq!(lyrics.lines[0].words[1].end_ms, Some(3_000));
+        assert_eq!(lyrics.active_word(0, 1_500), Some(0));
+        assert_eq!(lyrics.active_word(0, 2_000), Some(1));
     }
 
     #[test]
