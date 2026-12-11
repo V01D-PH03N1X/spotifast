@@ -1329,6 +1329,24 @@ mod tests {
     }
 
     #[test]
+    fn ttml_duration_units_and_un_timed_spans_are_handled() {
+        let lyrics = parse_ttml(
+            r#"<tt><body><div><p begin="1s" dur="3s"><span begin="1s" dur="500ms">One </span><span begin="1.5s" dur="1.5s">two</span></p></div></body></tt>"#,
+        )
+        .unwrap();
+        assert_eq!(lyrics.lines[0].words[0].end_ms, Some(1_500));
+        assert_eq!(lyrics.lines[0].words[1].start_ms, Some(1_500));
+        assert_eq!(lyrics.active_word(0, 1_200), Some(0));
+        assert_eq!(lyrics.active_word(0, 2_000), Some(1));
+
+        let plain = parse_ttml(
+            r#"<tt><body><div><p begin="1s" end="3s"><span>Plain line</span></p></div></body></tt>"#,
+        )
+        .unwrap();
+        assert_eq!(plain.active_word(0, 2_000), None);
+    }
+
+    #[test]
     fn lrc_lines_parse_and_sort() {
         let lines = parse_lrc(
             "[ar:Someone]\n[00:12.50]First\n[00:05]Early\n[01:00.1][02:00.123]Twice\n\nNo stamp\n",
