@@ -855,7 +855,7 @@ fn xml_time_attribute(tag: &str, name: &str) -> Option<u32> {
     let quote = rest.chars().next()?;
     if quote != '"' && quote != '\'' {
         return None;
-    
+    }
     let value = rest[1..].split(quote).next()?.trim();
     parse_ttml_time(value)
 }
