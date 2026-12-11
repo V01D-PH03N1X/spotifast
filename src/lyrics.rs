@@ -759,7 +759,10 @@ pub fn parse_ttml(document: &str) -> Option<Lyrics> {
         let close = open_end + 1 + close_rel;
         let body = &document[open_end + 1..close];
         let line_start = xml_time_attribute(open, "begin");
-        let line_end = xml_time_attribute(open, "end");
+        let line_end = xml_time_attribute(open, "end").or_else(|| {
+            line_start.zip(xml_time_attribute(open, "dur"))
+                .map(|(start, duration)| start.saturating_add(duration))
+        });
         let mut words = Vec::new();
         let body_lower = body.to_ascii_lowercase();
         let mut at = 0;
@@ -772,7 +775,10 @@ pub fn parse_ttml(document: &str) -> Option<Lyrics> {
             let text = decode_xml(&body[span_open_end + 1..span_close]);
             if !text.trim().is_empty() {
                 let start_ms = xml_time_attribute(span_open, "begin").or(line_start);
-                let end_ms = xml_time_attribute(span_open, "end").or(line_end);
+                let end_ms = xml_time_attribute(span_open, "end").or_else(|| {
+                    start_ms.zip(xml_time_attribute(span_open, "dur"))
+                        .map(|(start, duration)| start.saturating_add(duration))
+                }).or(line_end);
                 words.push(Word {
                     text,
                     start_ms,
@@ -827,6 +833,16 @@ fn xml_time_attribute(tag: &str, name: &str) -> Option<u32> {
 }
 
 fn parse_ttml_time(value: &str) -> Option<u32> {
+    if let Some(milliseconds) = value.strip_suffix("ms") {
+        let value: f64 = milliseconds.trim().parse().ok()?;
+        return (value.is_finite() && value >= 0.0 && value <= u32::MAX as f64)
+            .then_some(value.round() as u32);
+    }
+    if let Some(seconds) = value.strip_suffix('s') {
+        let value: f64 = seconds.trim().parse().ok()?;
+        return (value.is_finite() && value >= 0.0 && value * 1000.0 <= u32::MAX as f64)
+            .then_some((value * 1000.0).round() as u32);
+    }
     if let Some((clock, fraction)) = value.split_once('.') {
         if clock.contains(':') {
             let parts: Vec<_> = clock.split(':').collect();
