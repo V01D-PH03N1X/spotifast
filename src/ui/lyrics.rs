@@ -1103,7 +1103,6 @@ fn fullscreen_contents(app: &mut App, ui: &mut egui::Ui) {
                             color: if word_active == Some(word_index) { app.palette.accent } else { color },
                             ..Default::default()
                         };
-                        format.strong = true;
                         job.append(&word.text, 0.0, format);
                     }
                     let galley = ui.painter().layout_job(job);
