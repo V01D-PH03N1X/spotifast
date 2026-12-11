@@ -18404,6 +18404,35 @@ mod tests {
     /// queue column: the lyrics panel flag stays off there, so gating on
     /// it alone would leave the previous track's words up.
     #[test]
+    fn personal_ttml_is_used_before_network_lookup_while_offline() {
+        let mut app = headless_app();
+        let uri = "spotify:track:personal-lyrics";
+        app.local.track = Some(crate::player::LocalTrack {
+            uri: uri.into(),
+            ..Default::default()
+        });
+        app.local.playback = Playback::Playing;
+        app.offline = true;
+
+        let source = app.dirs.state.join("import.ttml");
+        std::fs::create_dir_all(&app.dirs.state).unwrap();
+        std::fs::write(
+            &source,
+            r#"<tt><body><div><p begin="00:00:01.000" end="00:00:02.000"><span begin="00:00:01.000" end="00:00:02.000">Offline words</span></p></div></body></tt>"#,
+        )
+        .unwrap();
+        crate::lyrics::import_personal_ttml(&app.dirs.state, uri, &source).unwrap();
+
+        app.request_lyrics();
+
+        let Loadable::Loaded(Some(lyrics)) = &app.lyrics else {
+            panic!("personal TTML should be loaded while offline");
+        };
+        assert_eq!(lyrics.lines[0].text, "Offline words");
+        app.backend.shutdown();
+    }
+
+    #[test]
     fn a_busy_lyrics_service_is_asked_again_before_the_failure_shows() {
         let mut app = headless_app();
         app.local.track = Some(crate::player::LocalTrack {
