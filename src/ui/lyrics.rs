@@ -1106,6 +1106,7 @@ fn fullscreen_contents(app: &mut App, ui: &mut egui::Ui) {
                 let word_active = is_active.then(|| lyrics.active_word(index, now.position_ms)).flatten();
                 let center_height = if !line.words.is_empty() && !crate::bidi::is_rtl(text) {
                     let mut job = egui::text::LayoutJob::default();
+                    job.wrap.max_width = wrap;
                     for (word_index, word) in line.words.iter().enumerate() {
                         let mut format = egui::TextFormat {
                             font_id: font.clone(),
@@ -1187,8 +1188,9 @@ fn fullscreen_contents(app: &mut App, ui: &mut egui::Ui) {
         && let Some(next) = lyrics
             .lines
             .iter()
-            .filter_map(|line| line.at_ms)
-            .find(|at| *at > now.position_ms)
+            .flat_map(|line| line.words.iter().filter_map(|word| word.start_ms).chain(line.at_ms))
+            .filter(|at| *at > now.position_ms)
+            .min()
     {
         ui.ctx()
             .request_repaint_after(std::time::Duration::from_millis(u64::from(
