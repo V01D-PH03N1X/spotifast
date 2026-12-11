@@ -884,8 +884,12 @@ fn parse_ttml_time(value: &str) -> Option<u32> {
                     .collect::<String>()
                     .parse()
                     .ok()?;
-                let total = ((hours * 3600 + minutes * 60 + seconds) * 1000 + millis)
-                    .min(u64::from(u32::MAX));
+                let total = hours
+                    .checked_mul(3600)?
+                    .checked_add(minutes.checked_mul(60)?)?
+                    .checked_add(seconds)?
+                    .checked_mul(1000)?
+                    .checked_add(millis)?;
                 return u32::try_from(total).ok();
             }
         }
@@ -901,7 +905,11 @@ fn parse_ttml_time(value: &str) -> Option<u32> {
             let h: u64 = parts[0].parse().ok()?;
             let m: u64 = parts[1].parse().ok()?;
             let s: u64 = parts[2].parse().ok()?;
-            let total = ((h * 3600 + m * 60 + s) * 1000).min(u64::from(u32::MAX));
+            let total = h
+                .checked_mul(3600)?
+                .checked_add(m.checked_mul(60)?)?
+                .checked_add(s)?
+                .checked_mul(1000)?;
             return u32::try_from(total).ok();
         }
     }
