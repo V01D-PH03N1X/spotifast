@@ -170,6 +170,7 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
                 {
                     app.actions.push(Action::ToggleLyricsPanel);
                 }
+                personal_ttml_controls(app, ui, &palette);
                 if theme::icon_button(
                     ui,
                     Icon::Expand,
@@ -880,6 +881,42 @@ fn cover_uv(view: egui::Vec2, image: egui::Vec2) -> Rect {
     Rect::from_center_size(pos2(0.5, 0.5), size)
 }
 
+/// Import or remove the current track's personal TTML transcription.
+/// The same controls are available in the side panel and fullscreen view.
+fn personal_ttml_controls(app: &mut App, ui: &mut egui::Ui, palette: &theme::Palette) {
+    let Some(now) = app.now_playing() else {
+        return;
+    };
+    let path = crate::lyrics::personal_ttml_path(&app.dirs.state, &now.uri);
+    if theme::pill_button(ui, palette, &gettext(app.locale, "Import TTML"), false).clicked()
+        && let Some(source) = rfd::FileDialog::new()
+            .add_filter("TTML lyrics", &["ttml", "xml"])
+            .pick_file()
+    {
+        match crate::lyrics::import_personal_ttml(&app.dirs.state, &now.uri, &source) {
+            Ok(lyrics) => {
+                app.lyrics_uri = Some(now.uri);
+                app.lyrics = Loadable::Loaded(Some(lyrics));
+                app.lyrics_following = true;
+                app.lyrics_line_shown = None;
+            }
+            Err(error) => app.lyrics = Loadable::Failed(error.to_string()),
+        }
+    }
+    if path.is_file()
+        && theme::pill_button(ui, palette, &gettext(app.locale, "Remove TTML"), false).clicked()
+    {
+        match crate::lyrics::remove_personal_ttml(&app.dirs.state, &now.uri) {
+            Ok(_) => {
+                app.lyrics = Loadable::NotLoaded;
+                app.lyrics_uri = None;
+                app.request_lyrics();
+            }
+            Err(error) => app.lyrics = Loadable::Failed(error.to_string()),
+        }
+    }
+}
+
 fn fullscreen_header(app: &mut App, ui: &mut egui::Ui) {
     let palette = theme::Palette::dark();
     ui.horizontal(|ui| {
@@ -890,6 +927,7 @@ fn fullscreen_header(app: &mut App, ui: &mut egui::Ui) {
             palette.text,
         );
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+            personal_ttml_controls(app, ui, &palette);
             if theme::icon_button(
                 ui,
                 Icon::Shrink,
