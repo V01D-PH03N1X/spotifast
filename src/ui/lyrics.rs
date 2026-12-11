@@ -213,6 +213,7 @@ pub fn side_panel(app: &mut App, ui: &mut egui::Ui) {
 
 fn contents(app: &mut App, ui: &mut egui::Ui) {
     let palette = app.palette;
+    personal_ttml_library(app, ui, &palette);
     let Some(now) = app.now_playing() else {
         widgets::empty_state(
             ui,
@@ -881,6 +882,62 @@ fn cover_uv(view: egui::Vec2, image: egui::Vec2) -> Rect {
     Rect::from_center_size(pos2(0.5, 0.5), size)
 }
 
+/// A compact catalogue of the TTML files the user has imported.
+fn personal_ttml_library(app: &mut App, ui: &mut egui::Ui, palette: &theme::Palette) {
+    let entries = crate::lyrics::personal_ttml_library(&app.dirs.state);
+    let current_uri = app.now_playing().map(|now| now.uri.clone());
+    egui::CollapsingHeader::new(gettext(app.locale, "My TTML Library"))
+        .default_open(false)
+        .show(ui, |ui| {
+            if entries.is_empty() {
+                theme::text(
+                    ui,
+                    gettext(app.locale, "No personal TTML lyrics imported yet."),
+                    theme::regular(12.0),
+                    palette.secondary,
+                );
+            }
+            for entry in entries {
+                ui.horizontal(|ui| {
+                    let label = format!("{} — {}", entry.title, entry.artist);
+                    let is_current = current_uri.as_deref() == Some(entry.uri.as_str());
+                    theme::text(
+                        ui,
+                        label,
+                        theme::regular(13.0),
+                        if is_current { palette.accent } else { palette.text },
+                    );
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if theme::pill_button(
+                            ui,
+                            palette,
+                            &gettext(app.locale, "Remove"),
+                            false,
+                        )
+                        .clicked()
+                        {
+                            match crate::lyrics::remove_personal_ttml(
+                                &app.dirs.state,
+                                &entry.uri,
+                            ) {
+                                Ok(_) if is_current => {
+                                    app.lyrics = Loadable::NotLoaded;
+                                    app.lyrics_uri = None;
+                                    app.request_lyrics();
+                                }
+                                Ok(_) => {}
+                                Err(error) => {
+                                    app.lyrics = Loadable::Failed(error.to_string());
+                                }
+                            }
+                        }
+                    });
+                });
+            }
+        });
+    ui.add_space(8.0);
+}
+
 /// Import or remove the current track's personal TTML transcription.
 /// The same controls are available in the side panel and fullscreen view.
 fn personal_ttml_controls(app: &mut App, ui: &mut egui::Ui, palette: &theme::Palette) {
@@ -895,10 +952,19 @@ fn personal_ttml_controls(app: &mut App, ui: &mut egui::Ui, palette: &theme::Pal
     {
         match crate::lyrics::import_personal_ttml(&app.dirs.state, &now.uri, &source) {
             Ok(lyrics) => {
-                app.lyrics_uri = Some(now.uri.clone());
-                app.lyrics = Loadable::Loaded(Some(lyrics));
-                app.lyrics_following = true;
-                app.lyrics_line_shown = None;
+                if let Err(error) = crate::lyrics::save_personal_ttml_metadata(
+                    &app.dirs.state,
+                    &now.uri,
+                    &now.title,
+                    &now.subtitle,
+                ) {
+                    app.lyrics = Loadable::Failed(error.to_string());
+                } else {
+                    app.lyrics_uri = Some(now.uri.clone());
+                    app.lyrics = Loadable::Loaded(Some(lyrics));
+                    app.lyrics_following = true;
+                    app.lyrics_line_shown = None;
+                }
             }
             Err(error) => app.lyrics = Loadable::Failed(error.to_string()),
         }
