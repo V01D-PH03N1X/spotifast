@@ -777,7 +777,7 @@ pub fn parse_ttml(document: &str) -> Option<Lyrics> {
             let span_close = span_open_end + 1 + span_close_rel;
             let text = decode_xml(&body[span_open_end + 1..span_close]);
             if !text.trim().is_empty() {
-                let start_ms = xml_time_attribute(span_open, "begin").or(line_start);
+                let start_ms = xml_time_attribute(span_open, "begin");
                 let end_ms = xml_time_attribute(span_open, "end")
                     .or_else(|| {
                         start_ms
@@ -824,6 +824,18 @@ pub fn parse_ttml(document: &str) -> Option<Lyrics> {
         return None;
     }
     lines.sort_by_key(|line| line.at_ms);
+    for index in 0..lines.len() {
+        let next_line_start = lines.get(index + 1).and_then(|line| line.at_ms);
+        let words = &mut lines[index].words;
+        for word_index in 0..words.len() {
+            if words[word_index].end_ms.is_none() {
+                words[word_index].end_ms = words
+                    .get(word_index + 1)
+                    .and_then(|word| word.start_ms)
+                    .or(next_line_start);
+            }
+        }
+    }
     let synced = lines.iter().all(|line| line.at_ms.is_some());
     Some(Lyrics {
         lines,
