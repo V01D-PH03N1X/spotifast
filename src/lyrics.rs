@@ -726,6 +726,60 @@ pub fn import_personal_ttml(root: &Path, uri: &str, source: &Path) -> Result<Lyr
     Ok(lyrics)
 }
 
+/// A saved custom transcription and the track it belongs to.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PersonalTtml {
+    pub uri: String,
+    pub title: String,
+    pub artist: String,
+}
+
+/// Store the track label alongside its private, hashed TTML filename.
+pub fn save_personal_ttml_metadata(
+    root: &Path,
+    uri: &str,
+    title: &str,
+    artist: &str,
+) -> Result<()> {
+    let path = personal_ttml_path(root, uri).with_extension("json");
+    let metadata = PersonalTtml {
+        uri: uri.to_owned(),
+        title: title.to_owned(),
+        artist: artist.to_owned(),
+    };
+    let contents = serde_json::to_vec_pretty(&metadata)?;
+    std::fs::write(&path, contents)
+        .with_context(|| format!("Could not save {}", path.display()))
+}
+
+/// All saved custom transcriptions, ordered by artist and then title.
+/// Entries without their corresponding TTML file are ignored.
+pub fn personal_ttml_library(root: &Path) -> Vec<PersonalTtml> {
+    let directory = root.join("lyrics");
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return Vec::new();
+    };
+    let mut library = entries
+        .flatten()
+        .filter_map(|entry| {
+            let path = entry.path();
+            (path.extension().is_some_and(|extension| extension == "json")
+                && path.with_extension("ttml").is_file())
+            .then(|| std::fs::read(&path).ok())
+            .flatten()
+            .and_then(|bytes| serde_json::from_slice::<PersonalTtml>(&bytes).ok())
+        })
+        .collect::<Vec<_>>();
+    library.sort_by(|left, right| {
+        left.artist
+            .to_lowercase()
+            .cmp(&right.artist.to_lowercase())
+            .then_with(|| left.title.to_lowercase().cmp(&right.title.to_lowercase()))
+    });
+    library
+}
+
+/// Remove the custom transcription assigned to URI and its catalogue entry.
 /// Load the user's own TTML transcription, if one has been assigned to URI.
 pub fn personal_ttml(root: &Path, uri: &str) -> Option<Lyrics> {
     let path = personal_ttml_path(root, uri);
@@ -737,12 +791,23 @@ pub fn personal_ttml(root: &Path, uri: &str) -> Option<Lyrics> {
 /// was present, while leaving the rest of the library untouched.
 pub fn remove_personal_ttml(root: &Path, uri: &str) -> Result<bool> {
     let path = personal_ttml_path(root, uri);
-    match std::fs::remove_file(&path) {
-        Ok(()) => Ok(true),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(error)
-            .with_context(|| format!("Could not remove {}", path.display())),
+    let removed = match std::fs::remove_file(&path) {
+        Ok(()) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => {
+            return Err(error).with_context(|| format!("Could not remove {}", path.display()));
+        }
+    };
+    let metadata = path.with_extension("json");
+    match std::fs::remove_file(&metadata) {
+        Ok(()) => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => {
+            return Err(error)
+                .with_context(|| format!("Could not remove {}", metadata.display()));
+        }
     }
+    Ok(removed)
 }
 
 // ---- TTML -----------------------------------------------------------------
