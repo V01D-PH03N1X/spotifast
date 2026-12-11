@@ -1311,7 +1311,8 @@ mod tests {
         std::fs::write(
             &source,
             r#"<tt><body><div><p begin="00:00:01.000" end="00:00:02.000"><span begin="00:00:01.000" end="00:00:02.000">Local words</span></p></div></body></tt>"#,
-        ).unwrap();
+        )
+        .unwrap();
 
         let imported = import_personal_ttml(&root, "spotify:track:one", &source).unwrap();
         assert_eq!(imported.lines[0].text, "Local words");
@@ -1328,7 +1329,8 @@ mod tests {
     fn ttml_parses_word_timing_and_xml_entities() {
         let lyrics = parse_ttml(
             r#"<tt><body><div><p begin="00:00:01.000" end="00:00:03.000"><span begin="00:00:01.000" end="00:00:01.800">Hello </span><span begin="00:00:01.800" end="00:00:03.000">world &amp; you</span></p></div></body></tt>"#,
-        ).unwrap();
+        )
+        .unwrap();
         assert_eq!(lyrics.lines.len(), 1);
         assert!(lyrics.synced);
         assert_eq!(lyrics.lines[0].text, "Hello world & you");
