@@ -801,9 +801,18 @@ fn background(app: &mut App, ui: &mut egui::Ui, rect: Rect) {
     // every frame draws them all again, whatever small thing moved.
     let (tint, veil) = backdrop_layers(image.map(|_| app.lyrics_backdrop.is_opaque()));
     if let (Some((texture, size)), Some(tint)) = (image, tint) {
-        let uv = cover_uv(rect.size(), size);
+        // A slow, restrained Ken Burns movement keeps the artwork alive
+        // without competing with the words. The phase is continuous across
+        // frames and resets naturally when the fullscreen view is reopened.
+        let time = ui.ctx().input(|input| input.time);
+        let phase = time / 32.0;
+        let zoom = 1.035 + 0.018 * (phase.sin() * 0.5 + 0.5);
+        let drift = vec2(phase.cos() * 7.0, phase.sin() * 5.0);
+        let animated = Rect::from_center_size(rect.center() + drift, rect.size() * zoom);
+        let uv = cover_uv(animated.size(), size);
         let tint = tint.map(Color32::from_gray);
-        painter.add(shaded_image(texture, rect, uv, tint));
+        painter.add(shaded_image(texture, animated, uv, tint));
+        ui.ctx().request_repaint_after(std::time::Duration::from_millis(33));
     }
     if let Some(veil) = veil {
         let [top, bottom] = veil.map(Color32::from_black_alpha);
