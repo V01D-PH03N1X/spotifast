@@ -749,7 +749,7 @@ pub fn remove_personal_ttml(root: &Path, uri: &str) -> Result<bool> {
 
 /// Parses TTML documents with timed paragraph and span elements. This keeps
 /// the parser deliberately small: SpicyLyrics-compatible TTML exports use
-/// \`<p begin/end>\` for lines and \`<span begin/end>\` for word timing.
+/// `<p begin/end>` for lines and `<span begin/end>` for word timing.
 pub fn parse_ttml(document: &str) -> Option<Lyrics> {
     let lower = document.to_ascii_lowercase();
     let mut cursor = 0;
@@ -853,7 +853,9 @@ fn xml_time_attribute(tag: &str, name: &str) -> Option<u32> {
     let start = lower.find(&needle)? + needle.len();
     let rest = tag[start..].trim_start();
     let quote = rest.chars().next()?;
-    if quote != '"' && quote != '\'' { return None; }
+    if quote != '"' && quote != '\'' {
+        return None;
+    
     let value = rest[1..].split(quote).next()?.trim();
     parse_ttml_time(value)
 }
