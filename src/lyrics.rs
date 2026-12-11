@@ -1395,6 +1395,7 @@ mod tests {
         assert!(personal_ttml(&root, "spotify:track:two").is_none());
         assert!(remove_personal_ttml(&root, "spotify:track:one").unwrap());
         assert!(personal_ttml(&root, "spotify:track:one").is_none());
+        assert!(personal_ttml_library(&root).is_empty());
         assert!(!remove_personal_ttml(&root, "spotify:track:one").unwrap());
 
         std::fs::remove_dir_all(root).unwrap();
