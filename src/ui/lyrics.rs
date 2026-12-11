@@ -895,7 +895,7 @@ fn personal_ttml_controls(app: &mut App, ui: &mut egui::Ui, palette: &theme::Pal
     {
         match crate::lyrics::import_personal_ttml(&app.dirs.state, &now.uri, &source) {
             Ok(lyrics) => {
-                app.lyrics_uri = Some(now.uri);
+                app.lyrics_uri = Some(now.uri.clone());
                 app.lyrics = Loadable::Loaded(Some(lyrics));
                 app.lyrics_following = true;
                 app.lyrics_line_shown = None;
