@@ -1226,7 +1226,16 @@ fn fullscreen_contents(app: &mut App, ui: &mut egui::Ui) {
         && let Some(next) = lyrics
             .lines
             .iter()
-            .flat_map(|line| line.words.iter().filter_map(|word| word.start_ms).chain(line.at_ms))
+            .flat_map(|line| {
+                line.words
+                    .iter()
+                    .flat_map(|word| {
+                        [word.start_ms, word.end_ms]
+                            .into_iter()
+                            .flatten()
+                    })
+                    .chain(line.at_ms)
+            })
             .filter(|at| *at > now.position_ms)
             .min()
     {
