@@ -778,13 +778,11 @@ pub fn parse_ttml(document: &str) -> Option<Lyrics> {
             let text = decode_xml(&body[span_open_end + 1..span_close]);
             if !text.trim().is_empty() {
                 let start_ms = xml_time_attribute(span_open, "begin");
-                let end_ms = xml_time_attribute(span_open, "end")
-                    .or_else(|| {
-                        start_ms
-                            .zip(xml_time_attribute(span_open, "dur"))
-                            .map(|(start, duration)| start.saturating_add(duration))
-                    })
-                    .or(line_end);
+                let end_ms = xml_time_attribute(span_open, "end").or_else(|| {
+                    start_ms
+                        .zip(xml_time_attribute(span_open, "dur"))
+                        .map(|(start, duration)| start.saturating_add(duration))
+                });
                 words.push(Word {
                     text,
                     start_ms,
