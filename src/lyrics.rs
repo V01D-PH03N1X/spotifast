@@ -701,6 +701,47 @@ pub fn from_text(text: &str) -> Option<Lyrics> {
     })
 }
 
+/// The persistent user-supplied TTML file for a Spotify track URI.
+/// The URI is hashed so filenames stay portable and reveal no account data.
+pub fn personal_ttml_path(root: &Path, uri: &str) -> PathBuf {
+    let digest = Sha1::digest(uri.as_bytes());
+    root.join("lyrics").join(format!("{digest:x}.ttml"))
+}
+
+/// Import a TTML file for one track. Invalid or unsupported documents are
+/// rejected before anything is written to the personal lyrics library.
+pub fn import_personal_ttml(root: &Path, uri: &str, source: &Path) -> Result<Lyrics> {
+    let document = std::fs::read_to_string(source)
+        .with_context(|| format!("Could not read {}", source.display()))?;
+    let lyrics = parse_ttml(&document)
+        .context("The selected file does not contain supported TTML lyrics")?;
+    let destination = personal_ttml_path(root, uri);
+    let parent = destination.parent().context("Personal lyrics path has no parent")?;
+    std::fs::create_dir_all(parent)
+        .with_context(|| format!("Could not create {}", parent.display()))?;
+    std::fs::write(&destination, document)
+        .with_context(|| format!("Could not save {}", destination.display()))?;
+    Ok(lyrics)
+}
+
+/// Load the user's own TTML transcription, if one has been assigned to URI.
+pub fn personal_ttml(root: &Path, uri: &str) -> Option<Lyrics> {
+    let path = personal_ttml_path(root, uri);
+    let document = std::fs::read_to_string(path).ok()?;
+    parse_ttml(&document)
+}
+
+/// Remove the custom transcription assigned to URI. Returns whether a file
+/// was present, while leaving the rest of the library untouched.
+pub fn remove_personal_ttml(root: &Path, uri: &str) -> Result<bool> {
+    let path = personal_ttml_path(root, uri);
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(error).with_context(|| format!("Could not remove {}", path.display())),
+    }
+}
+
 // ---- TTML -----------------------------------------------------------------
 
 /// Parses TTML documents with timed paragraph and span elements. This keeps
