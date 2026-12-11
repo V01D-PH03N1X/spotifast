@@ -729,13 +729,11 @@ pub fn parse_ttml(document: &str) -> Option<Lyrics> {
             let span_close_rel = body_lower[span_open_end + 1..].find("</span")?;
             let span_close = span_open_end + 1 + span_close_rel;
             let text = decode_xml(&body[span_open_end + 1..span_close]);
-            let text = text.trim();
-            if !text.is_empty() {
-                let start_ms = xml_time_attribute(span_open, "begin")
-                    .or_else(|| line_start.map(|base| base));
+            if !text.trim().is_empty() {
+                let start_ms = xml_time_attribute(span_open, "begin").or(line_start);
                 let end_ms = xml_time_attribute(span_open, "end").or(line_end);
                 words.push(Word {
-                    text: text.to_owned(),
+                    text,
                     start_ms,
                     end_ms,
                 });
@@ -745,7 +743,10 @@ pub fn parse_ttml(document: &str) -> Option<Lyrics> {
         let text = if words.is_empty() {
             decode_xml(body).trim().to_owned()
         } else {
-            words.iter().map(|word| word.text.as_str()).collect::<String>()
+            words.iter().fold(String::new(), |mut text, word| {
+                text.push_str(&word.text);
+                text
+            })
         };
         if !text.is_empty() {
             let at_ms = line_start.or_else(|| words.iter().find_map(|word| word.start_ms));
